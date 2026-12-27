@@ -1,0 +1,4 @@
+# Install with the package_constraints.txt of Home Assistant; see lint.yml.
+pytest-homeassistant-custom-component
+# Home Assistant installs these when it needs them; its constraints pin them
+habluetooth

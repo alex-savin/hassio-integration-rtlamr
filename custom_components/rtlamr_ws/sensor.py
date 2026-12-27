@@ -4,189 +4,223 @@ Sensor entities fed by readings from the Go add-on.
 
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timedelta
 from typing import Any
 
-import logging
-
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import ATTR_FRIENDLY_NAME
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, signal_new_sensor, signal_update
+from . import RtlamrConfigEntry, RtlamrData
+from .const import DOMAIN, signal_connection, signal_new_sensor, signal_update
 
 _LOGGER = logging.getLogger(__name__)
 
+ATTR_LAST_SEEN = "last_seen"
 
-async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: RtlamrConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
     """Set up sensor entities for this entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    sensors: dict[str, RtlamrSensor] = {}
+    known: set[str] = set()
 
     @callback
-    def handle_new_sensor(meter_id: str) -> None:
-        if meter_id in sensors:
-            _LOGGER.debug("Sensor for meter %s already exists", meter_id)
+    def add_sensor(meter_id: str, name: str | None = None) -> None:
+        if meter_id in known:
             return
-        _LOGGER.debug("Creating sensor for meter %s", meter_id)
-        sensor = RtlamrSensor(hass, entry.entry_id, meter_id)
-        sensors[meter_id] = sensor
-        async_add_entities([sensor], update_before_add=True)
-        _LOGGER.info("Added sensor: %s", sensor.name)
+        known.add(meter_id)
+        _LOGGER.debug("Adding sensor for meter %s", meter_id)
+        async_add_entities([RtlamrSensor(entry, meter_id, name)])
 
-    # Add any meters we already have state for
-    for meter_id in data.get("readings", {}):
-        handle_new_sensor(meter_id)
+    # Meters transmit rarely, so bring back the known ones without waiting
+    prefix = f"{DOMAIN}_"
+    for registered in er.async_entries_for_config_entry(
+        er.async_get(hass), entry.entry_id
+    ):
+        if registered.unique_id.startswith(prefix):
+            add_sensor(
+                registered.unique_id.removeprefix(prefix), registered.original_name
+            )
 
-    # Subscribe to new sensor discovery
-    unsub = async_dispatcher_connect(
-        hass, signal_new_sensor(entry.entry_id), handle_new_sensor
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, signal_new_sensor(entry.entry_id), add_sensor)
     )
-    entry.async_on_unload(unsub)
+
+
+def _sensor_name(meter_id: str, message: dict[str, Any]) -> str:
+    """Return the name for a meter, from its name in the add-on's options."""
+    meter_name = str(message["attributes"].get("meter_name") or "Unknown")
+    return f"{meter_name.title()} Meter ({meter_id})"
+
+
+def _message_from_state(meter_id: str, state: State) -> dict[str, Any] | None:
+    """Rebuild a message from a state that a version before 1.1.0 stored."""
+    try:
+        reading = float(state.state)
+    except ValueError:  # unknown or unavailable
+        return None
+    attributes = dict(state.attributes)
+    attributes.pop(ATTR_FRIENDLY_NAME, None)
+    return {
+        "meter_id": meter_id,
+        "reading": reading,
+        "last_seen": attributes.pop(ATTR_LAST_SEEN, None),
+        "attributes": attributes,
+    }
+
+
+class StoredMessage(ExtraStoredData):
+    """The latest message of a meter, kept over a restart."""
+
+    def __init__(self, message: dict[str, Any] | None) -> None:
+        self.message = message
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the data to store."""
+        return {"message": self.message}
 
 
 class RtlamrSensor(RestoreEntity, SensorEntity):
     """Represents a meter reading as a sensor."""
 
     _attr_should_poll = False
+    _attr_has_entity_name = False
 
-    def __init__(self, hass: HomeAssistant, entry_id: str, meter_id: str) -> None:
-        self._hass = hass
-        self._entry_id = entry_id
+    def __init__(
+        self, entry: RtlamrConfigEntry, meter_id: str, name: str | None
+    ) -> None:
+        self._entry_id = entry.entry_id
+        self._data: RtlamrData = entry.runtime_data
         self._meter_id = meter_id
+        self._message: dict[str, Any] | None = None
+        self._expired = False
+        self._cancel_expiry: CALLBACK_TYPE | None = None
 
-        # Get meter name from first reading if available
-        domain_data = hass.data[DOMAIN].get(entry_id, {})
-        reading = domain_data.get("readings", {}).get(meter_id, {})
-        meter_name = reading.get("attributes", {}).get("meter_name", "Unknown")
-
+        if message := self._data.readings.get(meter_id):
+            name = _sensor_name(meter_id, message)
+        self._attr_name = name or f"Meter ({meter_id})"
         self._attr_unique_id = f"{DOMAIN}_{meter_id}"
-        self._attr_has_entity_name = False
-        self._attr_name = f"{meter_name.title()} Meter ({meter_id})"
-        self._unsub_update = None
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, meter_id)},
+            name=self._attr_name,
+            manufacturer="RTLAMR",
+            model="Meter",
+        )
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state and subscribe to updates."""
+        """Restore the previous reading and subscribe to updates."""
         await super().async_added_to_hass()
-        _LOGGER.debug("Sensor %s added to Home Assistant", self._meter_id)
 
-        # Restore previous state if available
-        if (last_state := await self.async_get_last_state()) is not None:
-            _LOGGER.debug(
-                "Restoring previous state for %s: %s %s",
-                self._meter_id,
-                last_state.state,
-                last_state.attributes.get("unit_of_measurement")
-                if last_state.attributes
-                else "",
+        message = self._data.readings.get(self._meter_id)
+        if message is None:
+            message = await self._async_restore()
+        if message is not None:
+            self._apply(message)
+
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_update(self._entry_id), self._handle_update
             )
-            self._attr_native_value = last_state.state
-            if last_state.attributes:
-                self._attr_native_unit_of_measurement = last_state.attributes.get(
-                    "unit_of_measurement"
-                )
-                device_class = last_state.attributes.get("device_class")
-                if device_class and device_class != "none":
-                    self._attr_device_class = device_class
-                state_class = last_state.attributes.get("state_class")
-                if state_class:
-                    self._attr_state_class = state_class
-        else:
-            _LOGGER.debug("No previous state to restore for %s", self._meter_id)
-
-        @callback
-        def handle_update(meter_id: str) -> None:
-            if meter_id != self._meter_id:
-                return
-            _LOGGER.debug("Updating sensor %s", self._meter_id)
-            self._apply_state()
-            self.async_write_ha_state()
-
-        self._apply_state()
-        self._unsub_update = async_dispatcher_connect(
-            self._hass, signal_update(self._entry_id), handle_update
         )
-
-    async def async_will_remove_from_hass(self) -> None:
-        if self._unsub_update:
-            self._unsub_update()
-            self._unsub_update = None
-
-    def _get_reading(self) -> dict[str, Any] | None:
-        domain_data = self._hass.data[DOMAIN].get(self._entry_id, {})
-        return domain_data.get("readings", {}).get(self._meter_id)
-
-    def _apply_state(self) -> None:
-        reading = self._get_reading()
-        if not reading:
-            _LOGGER.debug("No reading available for %s", self._meter_id)
-            return
-
-        attributes = reading.get("attributes", {}) or {}
-        last_seen = reading.get("last_seen")
-        value = reading.get("reading")
-
-        _LOGGER.debug(
-            "Applying state for %s: value=%s, attributes=%s",
-            self._meter_id,
-            value,
-            attributes,
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                signal_connection(self._entry_id),
+                self.async_write_ha_state,
+            )
         )
+        self.async_on_remove(self._stop_expiry)
 
-        # Preferred name from attributes, fallback to meter id
-        name = attributes.get("name") or attributes.get("friendly_name")
-        if name:
-            self._attr_name = name
-
-        # Ensure value is numeric - try to convert strings to float
-        if isinstance(value, str):
-            try:
-                # Remove any invalid characters and convert
-                original_value = value
-                value = float(value.replace("<nil>", "0").replace("<nil.>", "0"))
-                if original_value != str(value):
-                    _LOGGER.debug(
-                        "Converted string value '%s' to float %s", original_value, value
-                    )
-            except (ValueError, AttributeError) as err:
-                _LOGGER.warning(
-                    "Failed to convert value '%s' to float for %s: %s",
-                    value,
-                    self._meter_id,
-                    err,
-                )
-                value = None
-
-        self._attr_native_value = value
-
-        # Set unit of measurement from meter config
-        unit = attributes.get("unit_of_measurement")
-        if unit:
-            self._attr_native_unit_of_measurement = unit
-            _LOGGER.debug("Set unit for %s: %s", self._meter_id, unit)
-
-        # Set device class from meter config (if provided)
-        device_class = attributes.get("device_class")
-        if device_class and device_class != "none":
-            self._attr_device_class = device_class
-            _LOGGER.debug("Set device_class for %s: %s", self._meter_id, device_class)
-
-        # Set state class from meter config (if provided)
-        state_class = attributes.get("state_class")
-        if state_class:
-            self._attr_state_class = state_class
-            _LOGGER.debug("Set state_class for %s: %s", self._meter_id, state_class)
-
-        extra_attrs = dict(attributes)
-        if last_seen:
-            extra_attrs["last_seen"] = last_seen
-        self._attr_extra_state_attributes = extra_attrs
+    async def _async_restore(self) -> dict[str, Any] | None:
+        """Return the message from before the restart."""
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            if message := extra.as_dict().get("message"):
+                return message
+        if (state := await self.async_get_last_state()) is not None:
+            return _message_from_state(self._meter_id, state)
+        return None
 
     @property
-    def device_info(self):
-        return {
-            "identifiers": {(DOMAIN, self._meter_id)},
-            "name": self._attr_name,
-            "manufacturer": "RTLAMR",
-            "model": "Meter",
-        }
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        """Return the message to restore after a restart."""
+        return StoredMessage(self._message)
+
+    @property
+    def available(self) -> bool:
+        """Return whether the add-on is connected and the reading is recent."""
+        return self._data.connected and self._message is not None and not self._expired
+
+    @callback
+    def _handle_update(self, meter_id: str) -> None:
+        if meter_id == self._meter_id:
+            self._apply(self._data.readings[meter_id])
+            self.async_write_ha_state()
+
+    def _apply(self, message: dict[str, Any]) -> None:
+        """Take over the reading and the meter's options from a message."""
+        attributes = message["attributes"]
+        self._message = message
+        self._attr_name = _sensor_name(self._meter_id, message)
+        self._attr_native_value = message["reading"]
+        self._attr_native_unit_of_measurement = attributes.get("unit_of_measurement")
+        self._attr_force_update = bool(attributes.get("force_update"))
+
+        try:
+            self._attr_device_class = SensorDeviceClass(attributes.get("device_class"))
+        except ValueError:  # not set, or "none"
+            self._attr_device_class = None
+        try:
+            self._attr_state_class = SensorStateClass(attributes.get("state_class"))
+        except ValueError:
+            self._attr_state_class = None
+
+        self._attr_extra_state_attributes = dict(attributes)
+        if last_seen := message.get("last_seen"):
+            self._attr_extra_state_attributes[ATTR_LAST_SEEN] = last_seen
+
+        self._schedule_expiry(message)
+
+    def _schedule_expiry(self, message: dict[str, Any]) -> None:
+        """Make the sensor unavailable expire_after seconds after the reading."""
+        self._stop_expiry()
+        self._expired = False
+        expire_after = message["attributes"].get("expire_after")
+        if not expire_after or expire_after < 0:
+            return
+
+        now = dt_util.utcnow()
+        seen = dt_util.parse_datetime(message.get("last_seen") or "") or now
+        expires = dt_util.as_utc(seen) + timedelta(seconds=expire_after)
+        if expires <= now:
+            self._expired = True
+            return
+        self._cancel_expiry = async_track_point_in_utc_time(
+            self.hass, self._handle_expiry, expires
+        )
+
+    @callback
+    def _handle_expiry(self, _now: datetime) -> None:
+        self._cancel_expiry = None
+        self._expired = True
+        self.async_write_ha_state()
+
+    @callback
+    def _stop_expiry(self) -> None:
+        if self._cancel_expiry:
+            self._cancel_expiry()
+            self._cancel_expiry = None

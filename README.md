@@ -50,8 +50,10 @@ config/
 └── custom_components/
     └── rtlamr_ws/
         ├── __init__.py
+        ├── brand/
         ├── config_flow.py
         ├── const.py
+        ├── health.py
         ├── manifest.json
         ├── sensor.py
         ├── strings.json
@@ -72,8 +74,9 @@ config/
 ## Features
 
 - Automatic sensor discovery for configured meters
-- State restoration across restarts
-- Full support for `device_class`, `state_class`, `unit_of_measurement`
+- Known meters and their last readings are back right after a restart
+- Sensors become unavailable while the add-on is down, or `expire_after` seconds after the last reading
+- Full support for `device_class`, `state_class`, `unit_of_measurement`, `icon`, `expire_after` and `force_update` (the last two need a version of the add-on after 1.1.1)
 - Multi-language support (English, Spanish, French, German)
 - Local push updates (no cloud dependency)
 
@@ -83,9 +86,11 @@ Sensors are automatically created for each meter detected:
 
 | Entity | Description |
 |--------|-------------|
-| `sensor.meter_<id>` | Current meter reading value |
+| `sensor.<name>_meter_<id>` | Current meter reading value |
 
-Each sensor includes attributes such as meter type, last update timestamp, and unit of measurement.
+`<name>` is the name of the meter in the add-on's options. Each sensor includes attributes such as meter type, last update timestamp, and unit of measurement.
+
+A meter that you removed from the add-on's options can be deleted on its device page.
 
 ## Automation Examples
 
@@ -95,14 +100,14 @@ Each sensor includes attributes such as meter type, last update timestamp, and u
 alias: High water usage alert
 trigger:
   - platform: numeric_state
-    entity_id: sensor.meter_12345678
+    entity_id: sensor.water_meter_12345678
     above: 100
     for: "01:00:00"
 action:
   - service: notify.mobile_app_your_phone
     data:
       title: "High Water Usage"
-      message: "Water meter reading is unusually high: {{ states('sensor.meter_12345678') }}"
+      message: "Water meter reading is unusually high: {{ states('sensor.water_meter_12345678') }}"
 ```
 
 ### Log daily gas consumption
@@ -116,14 +121,25 @@ action:
   - service: logbook.log
     data:
       name: "Gas Meter"
-      message: "Daily reading: {{ states('sensor.meter_87654321') }} cubic feet"
+      message: "Daily reading: {{ states('sensor.gas_meter_87654321') }} cubic feet"
 ```
 
 ## Troubleshooting
 
 - **Sensors not appearing**: Ensure the RTLAMR WebSocket add-on is running and the WebSocket URL is correct.
 - **Connection errors**: Check that the add-on is reachable from Home Assistant (try `ws://localhost:8080/ws` if running on the same host).
+- **Sensors unavailable**: The add-on is not reachable, or the meter was not heard for `expire_after` seconds.
 - **No readings**: Verify your RTL-SDR dongle is connected and the add-on logs show meter detections.
+
+## Development
+
+```bash
+pip install pytest-homeassistant-custom-component
+pip install -r requirements_test.txt mypy ruff
+pytest
+```
+
+See [lint.yml](.github/workflows/lint.yml) for the pinned installation that CI uses.
 
 ## Contributing
 
