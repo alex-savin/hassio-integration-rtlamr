@@ -6,6 +6,9 @@
         "description": "Verbinden Sie sich mit dem RTLAMR WebSocket Add-on, um Zählerablesungen zu empfangen.",
         "data": {
           "websocket_url": "WebSocket-URL"
+        },
+        "data_description": {
+          "websocket_url": "Leer lassen, wenn Sie nur ESPHome-Boards ohne das Add-on verwenden."
         }
       }
     },
@@ -22,6 +25,9 @@
         "title": "RTLAMR WebSocket Optionen",
         "data": {
           "websocket_url": "WebSocket-URL"
+        },
+        "data_description": {
+          "websocket_url": "Leer lassen, wenn Sie nur ESPHome-Boards ohne das Add-on verwenden."
         }
       }
     },

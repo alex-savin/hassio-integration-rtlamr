@@ -6,6 +6,9 @@
         "description": "Connectez-vous à l'add-on RTLAMR WebSocket pour recevoir les relevés de compteurs.",
         "data": {
           "websocket_url": "URL WebSocket"
+        },
+        "data_description": {
+          "websocket_url": "Laissez ce champ vide si vous utilisez uniquement des cartes ESPHome, sans l'add-on."
         }
       }
     },
@@ -22,6 +25,9 @@
         "title": "Options RTLAMR WebSocket",
         "data": {
           "websocket_url": "URL WebSocket"
+        },
+        "data_description": {
+          "websocket_url": "Laissez ce champ vide si vous utilisez uniquement des cartes ESPHome, sans l'add-on."
         }
       }
     },

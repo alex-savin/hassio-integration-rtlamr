@@ -12,7 +12,11 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.rtlamr_ws as integration
-from custom_components.rtlamr_ws.const import CONF_WS_URL, DOMAIN
+from custom_components.rtlamr_ws.const import (
+    CONF_WS_URL,
+    DOMAIN,
+    EVENT_METER_READING,
+)
 
 ENTITY = "sensor.water_meter_1"
 
@@ -31,6 +35,31 @@ def reading(value: Any, meter: str = "1", **attributes: Any) -> dict[str, Any]:
             **attributes,
         },
     }
+
+
+def board_reading(
+    hass: HomeAssistant, value: Any, meter: str = "1", **data: str
+) -> None:
+    """Fire an event like those of an ESPHome board, in which all values are text."""
+    hass.bus.async_fire(
+        EVENT_METER_READING,
+        {
+            "device_id": "abc",
+            "receiver": "water-meter",
+            "meter_id": meter,
+            "reading": value,
+            "protocol": "r900",
+            "meter_name": "water",
+            "device_class": "water",
+            "unit_of_measurement": "gal",
+            "Leak": "1",
+            "LeakNow": "0",
+            "BackFlow": "0",
+            "TamperPhy": "0",
+            "TamperEnc": "0",
+            **data,
+        },
+    )
 
 
 class FakeAddon:

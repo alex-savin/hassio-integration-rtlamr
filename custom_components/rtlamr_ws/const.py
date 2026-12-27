@@ -11,6 +11,13 @@ DEFAULT_TITLE = "RTLAMR WebSocket"
 
 CONF_WS_URL = "websocket_url"
 
+# Event with a reading, from an ESPHome board
+EVENT_METER_READING = "esphome.meter_reading"
+
+# Seconds after a board's last reading until it counts as silent. A board that stays on
+# one channel hears a gas meter every 25 minutes, and may miss some messages.
+BOARD_TIMEOUT = 2 * 60 * 60
+
 # Reconnection delay in seconds
 RECONNECT_DELAY = 10
 

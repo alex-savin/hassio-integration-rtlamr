@@ -11,7 +11,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 
 from .const import (
     CONF_WS_URL,
@@ -20,6 +20,24 @@ from .const import (
     DOMAIN,
 )
 from .health import async_check_health
+
+
+def _schema(url: str) -> vol.Schema:
+    """Return the form. The URL may stay empty if there are only ESPHome boards."""
+    return vol.Schema(
+        {vol.Optional(CONF_WS_URL, description={"suggested_value": url}): str}
+    )
+
+
+async def _async_validate(
+    hass: HomeAssistant, user_input: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Return the data to store and the errors."""
+    url = user_input.get(CONF_WS_URL, "").strip()
+    errors = {}
+    if url and not await async_check_health(hass, url):
+        errors["base"] = "cannot_connect"
+    return {CONF_WS_URL: url}, errors
 
 
 class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -33,21 +51,13 @@ class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            ws_url = user_input[CONF_WS_URL]
-
-            # Validate connectivity
-            if not await async_check_health(self.hass, ws_url):
-                errors["base"] = "cannot_connect"
-            else:
+            data, errors = await _async_validate(self.hass, user_input)
+            if not errors:
                 await self.async_set_unique_id(DOMAIN)
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=DEFAULT_TITLE, data=user_input)
+                return self.async_create_entry(title=DEFAULT_TITLE, data=data)
 
-        data_schema = vol.Schema(
-            {
-                vol.Required(CONF_WS_URL, default=DEFAULT_WS_URL): str,
-            }
-        )
+        data_schema = _schema((user_input or {}).get(CONF_WS_URL, DEFAULT_WS_URL))
 
         return self.async_show_form(
             step_id="user",
@@ -76,23 +86,13 @@ class RtlamrOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            ws_url = user_input[CONF_WS_URL]
+            data, errors = await _async_validate(self.hass, user_input)
+            if not errors:
+                return self.async_create_entry(title="", data=data)
 
-            # Validate connectivity
-            if not await async_check_health(self.hass, ws_url):
-                errors["base"] = "cannot_connect"
-            else:
-                return self.async_create_entry(title="", data=user_input)
-
-        # Get current config from options first, fall back to data
-        current_config = self.config_entry.options or self.config_entry.data
-        data_schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_WS_URL, default=current_config.get(CONF_WS_URL, DEFAULT_WS_URL)
-                ): str,
-            }
-        )
+        # What was entered, else the current config: the options first, then the data
+        current = user_input or self.config_entry.options or self.config_entry.data
+        data_schema = _schema(current.get(CONF_WS_URL, ""))
 
         return self.async_show_form(
             step_id="init",
