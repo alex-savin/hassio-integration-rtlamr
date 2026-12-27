@@ -11,6 +11,9 @@
     },
     "error": {
       "cannot_connect": "Cannot connect to add-on. Make sure the RTLAMR WebSocket add-on is running."
+    },
+    "abort": {
+      "already_configured": "RTLAMR WebSocket is already set up."
     }
   },
   "options": {

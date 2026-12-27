@@ -4,7 +4,6 @@ Constants for the RTLAMR WebSocket custom integration.
 
 from homeassistant.const import Platform
 
-VERSION = "1.0.0"
 DOMAIN = "rtlamr_ws"
 PLATFORMS = [Platform.SENSOR]
 DEFAULT_WS_URL = "ws://homeassistant.local:8080/ws"
@@ -15,6 +14,12 @@ CONF_WS_URL = "websocket_url"
 # Reconnection delay in seconds
 RECONNECT_DELAY = 10
 
+# Failed attempts in a row before a warning; earlier ones may be a restart
+WARN_AFTER_FAILURES = 3
+
+# Seconds between pings, which detect a dead connection
+HEARTBEAT = 30
+
 
 def signal_new_sensor(entry_id: str) -> str:
     """Signal name for newly discovered sensors."""
@@ -24,3 +29,8 @@ def signal_new_sensor(entry_id: str) -> str:
 def signal_update(entry_id: str) -> str:
     """Signal name for sensor updates."""
     return f"{DOMAIN}_update_{entry_id}"
+
+
+def signal_connection(entry_id: str) -> str:
+    """Signal name for a gained or lost connection to the add-on."""
+    return f"{DOMAIN}_connection_{entry_id}"

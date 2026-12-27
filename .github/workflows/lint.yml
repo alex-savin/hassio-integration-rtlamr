@@ -15,26 +15,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Install ruff
         run: pip install ruff
       - name: Run ruff check
-        run: ruff check custom_components/
+        run: ruff check .
       - name: Run ruff format check
-        run: ruff format --check custom_components/
+        run: ruff format --check .
 
   mypy:
     name: MyPy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
+      # The constraints of Home Assistant itself pin the libraries that it uses.
       - name: Install dependencies
         run: |
-          pip install mypy homeassistant aiohttp async-timeout
+          pip install pytest-homeassistant-custom-component
+          pip install -r requirements_test.txt mypy -c "$(python -c \
+            'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name("package_constraints.txt"))')"
       - name: Run mypy
-        run: mypy custom_components/ --ignore-missing-imports --no-error-summary || true
+        run: mypy custom_components/
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # The constraints of Home Assistant itself pin the libraries that it uses.
+      - name: Install dependencies
+        run: |
+          pip install pytest-homeassistant-custom-component
+          pip install -r requirements_test.txt -c "$(python -c \
+            'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name("package_constraints.txt"))')"
+      - name: Run tests
+        run: pytest

@@ -11,6 +11,9 @@
     },
     "error": {
       "cannot_connect": "Impossible de se connecter à l'add-on. Assurez-vous que l'add-on RTLAMR WebSocket est en cours d'exécution."
+    },
+    "abort": {
+      "already_configured": "RTLAMR WebSocket est déjà configuré."
     }
   },
   "options": {

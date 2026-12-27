@@ -4,8 +4,10 @@ Config flow for RTLAMR WebSocket integration with connectivity validation.
 
 from __future__ import annotations
 
-import aiohttp
-import async_timeout
+from typing import Any
+
+# Home Assistant 2026.10 serves its replacement, probatio, under this name; only the
+# type checker sees two different libraries, hence the ignores below.
 import voluptuous as vol
 
 from homeassistant import config_entries
@@ -17,12 +19,7 @@ from .const import (
     DEFAULT_WS_URL,
     DOMAIN,
 )
-
-
-def _http_base(ws_url: str) -> str:
-    """Convert WebSocket URL to HTTP base URL."""
-    http_url = ws_url.replace("wss://", "https://").replace("ws://", "http://")
-    return http_url.rsplit("/", 1)[0]
+from .health import async_check_health
 
 
 class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -30,27 +27,16 @@ class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    async def _check_connectivity(self, ws_url: str) -> bool:
-        """Check if the add-on is reachable."""
-        base = _http_base(ws_url)
-        health_url = f"{base}/health"
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with async_timeout.timeout(5):
-                    async with session.get(health_url) as resp:
-                        return resp.status == 200
-        except Exception:
-            return False
-
-    async def async_step_user(self, user_input=None):
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
             ws_url = user_input[CONF_WS_URL]
 
             # Validate connectivity
-            if not await self._check_connectivity(ws_url):
+            if not await async_check_health(self.hass, ws_url):
                 errors["base"] = "cannot_connect"
             else:
                 await self.async_set_unique_id(DOMAIN)
@@ -65,7 +51,7 @@ class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=data_schema,
+            data_schema=data_schema,  # type: ignore[arg-type]
             errors=errors,
             description_placeholders={
                 "default_url": DEFAULT_WS_URL,
@@ -74,34 +60,26 @@ class RtlamrConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry):
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> RtlamrOptionsFlow:
+        """Return the options flow."""
         return RtlamrOptionsFlow()
 
 
 class RtlamrOptionsFlow(config_entries.OptionsFlow):
     """Handle options for an existing entry."""
 
-    async def _check_connectivity(self, ws_url: str) -> bool:
-        """Check if the add-on is reachable."""
-        base = _http_base(ws_url)
-        health_url = f"{base}/health"
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with async_timeout.timeout(5):
-                    async with session.get(health_url) as resp:
-                        return resp.status == 200
-        except Exception:
-            return False
-
-    async def async_step_init(self, user_input=None):
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
             ws_url = user_input[CONF_WS_URL]
 
             # Validate connectivity
-            if not await self._check_connectivity(ws_url):
+            if not await async_check_health(self.hass, ws_url):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(title="", data=user_input)
@@ -117,5 +95,7 @@ class RtlamrOptionsFlow(config_entries.OptionsFlow):
         )
 
         return self.async_show_form(
-            step_id="init", data_schema=data_schema, errors=errors
+            step_id="init",
+            data_schema=data_schema,  # type: ignore[arg-type]
+            errors=errors,
         )
