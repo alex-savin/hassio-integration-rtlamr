@@ -6,6 +6,9 @@
         "description": "Connect to the RTLAMR WebSocket add-on to receive meter readings.",
         "data": {
           "websocket_url": "WebSocket URL"
+        },
+        "data_description": {
+          "websocket_url": "Leave it empty if you only use ESPHome boards, without the add-on."
         }
       }
     },
@@ -22,6 +25,9 @@
         "title": "RTLAMR WebSocket Options",
         "data": {
           "websocket_url": "WebSocket URL"
+        },
+        "data_description": {
+          "websocket_url": "Leave it empty if you only use ESPHome boards, without the add-on."
         }
       }
     },

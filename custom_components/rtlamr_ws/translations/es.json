@@ -6,6 +6,9 @@
         "description": "Conectar con el add-on RTLAMR WebSocket para recibir lecturas de medidores.",
         "data": {
           "websocket_url": "URL de WebSocket"
+        },
+        "data_description": {
+          "websocket_url": "Déjelo vacío si solo usa placas ESPHome, sin el add-on."
         }
       }
     },
@@ -22,6 +25,9 @@
         "title": "Opciones de RTLAMR WebSocket",
         "data": {
           "websocket_url": "URL de WebSocket"
+        },
+        "data_description": {
+          "websocket_url": "Déjelo vacío si solo usa placas ESPHome, sin el add-on."
         }
       }
     },

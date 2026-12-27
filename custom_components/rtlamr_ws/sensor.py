@@ -1,10 +1,11 @@
 """
-Sensor entities fed by readings from the Go add-on.
+Sensor entities fed by readings from the Go add-on and from ESPHome boards.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,7 +25,14 @@ from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from . import RtlamrConfigEntry, RtlamrData
-from .const import DOMAIN, signal_connection, signal_new_sensor, signal_update
+from .const import (
+    BOARD_TIMEOUT,
+    DOMAIN,
+    signal_connection,
+    signal_new_sensor,
+    signal_update,
+)
+from .meter import Meter, seen
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,15 +92,16 @@ def _message_from_state(meter_id: str, state: State) -> dict[str, Any] | None:
     }
 
 
-class StoredMessage(ExtraStoredData):
-    """The latest message of a meter, kept over a restart."""
+class StoredMessages(ExtraStoredData):
+    """The latest messages of a meter, kept over a restart."""
 
-    def __init__(self, message: dict[str, Any] | None) -> None:
-        self.message = message
+    def __init__(self, meter: Meter) -> None:
+        self._meter = meter
 
     def as_dict(self) -> dict[str, Any]:
         """Return the data to store."""
-        return {"message": self.message}
+        # Version 1.1.0 already stored the add-on's as "message"
+        return {"message": self._meter.addon, "board": self._meter.board}
 
 
 class RtlamrSensor(RestoreEntity, SensorEntity):
@@ -107,11 +116,13 @@ class RtlamrSensor(RestoreEntity, SensorEntity):
         self._entry_id = entry.entry_id
         self._data: RtlamrData = entry.runtime_data
         self._meter_id = meter_id
+        self._meter = self._data.meters.setdefault(meter_id, Meter())
         self._message: dict[str, Any] | None = None
         self._expired = False
-        self._cancel_expiry: CALLBACK_TYPE | None = None
+        self._board_active = False
+        self._timers: list[CALLBACK_TYPE] = []
 
-        if message := self._data.readings.get(meter_id):
+        if message := self._meter.latest(self._data.has_addon):
             name = _sensor_name(meter_id, message)
         self._attr_name = name or f"Meter ({meter_id})"
         self._attr_unique_id = f"{DOMAIN}_{meter_id}"
@@ -126,11 +137,8 @@ class RtlamrSensor(RestoreEntity, SensorEntity):
         """Restore the previous reading and subscribe to updates."""
         await super().async_added_to_hass()
 
-        message = self._data.readings.get(self._meter_id)
-        if message is None:
-            message = await self._async_restore()
-        if message is not None:
-            self._apply(message)
+        await self._async_restore()
+        self._update()
 
         self.async_on_remove(
             async_dispatcher_connect(
@@ -144,32 +152,45 @@ class RtlamrSensor(RestoreEntity, SensorEntity):
                 self.async_write_ha_state,
             )
         )
-        self.async_on_remove(self._stop_expiry)
+        self.async_on_remove(self._stop_timers)
 
-    async def _async_restore(self) -> dict[str, Any] | None:
-        """Return the message from before the restart."""
-        if (extra := await self.async_get_last_extra_data()) is not None:
-            if message := extra.as_dict().get("message"):
-                return message
-        if (state := await self.async_get_last_state()) is not None:
-            return _message_from_state(self._meter_id, state)
-        return None
+    async def _async_restore(self) -> None:
+        """Bring back the messages from before the restart, unless there are new ones."""
+        extra = await self.async_get_last_extra_data()
+        stored = extra.as_dict() if extra else {}
+        addon, board = stored.get("message"), stored.get("board")
+        if not addon and not board:
+            if (state := await self.async_get_last_state()) is not None:
+                addon = _message_from_state(self._meter_id, state)
+        self._meter.addon = self._meter.addon or addon
+        self._meter.board = self._meter.board or board
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
-        """Return the message to restore after a restart."""
-        return StoredMessage(self._message)
+        """Return the messages to restore after a restart."""
+        return StoredMessages(self._meter)
 
     @property
     def available(self) -> bool:
-        """Return whether the add-on is connected and the reading is recent."""
-        return self._data.connected and self._message is not None and not self._expired
+        """Return whether a receiver is active and the reading is recent."""
+        return (
+            (self._data.connected or self._board_active)
+            and self._message is not None
+            and not self._expired
+        )
 
     @callback
     def _handle_update(self, meter_id: str) -> None:
-        if meter_id == self._meter_id:
-            self._apply(self._data.readings[meter_id])
+        if meter_id == self._meter_id and self._update():
             self.async_write_ha_state()
+
+    def _update(self) -> bool:
+        """Take over the meter's latest reading; return whether it is a new one."""
+        message = self._meter.latest(self._data.has_addon)
+        if message is None or message == self._message:
+            return False
+        self._apply(message)
+        return True
 
     def _apply(self, message: dict[str, Any]) -> None:
         """Take over the reading and the meter's options from a message."""
@@ -193,34 +214,41 @@ class RtlamrSensor(RestoreEntity, SensorEntity):
         if last_seen := message.get("last_seen"):
             self._attr_extra_state_attributes[ATTR_LAST_SEEN] = last_seen
 
-        self._schedule_expiry(message)
+        self._schedule(message)
 
-    def _schedule_expiry(self, message: dict[str, Any]) -> None:
-        """Make the sensor unavailable expire_after seconds after the reading."""
-        self._stop_expiry()
-        self._expired = False
-        expire_after = message["attributes"].get("expire_after")
-        if not expire_after or expire_after < 0:
-            return
-
-        now = dt_util.utcnow()
-        seen = dt_util.parse_datetime(message.get("last_seen") or "") or now
-        expires = dt_util.as_utc(seen) + timedelta(seconds=expire_after)
-        if expires <= now:
-            self._expired = True
-            return
-        self._cancel_expiry = async_track_point_in_utc_time(
-            self.hass, self._handle_expiry, expires
+    def _schedule(self, message: dict[str, Any]) -> None:
+        """Make the sensor unavailable when the reading or the board is too old."""
+        self._stop_timers()
+        expire_after = message["attributes"].get("expire_after") or 0
+        self._expired = expire_after > 0 and not self._call_at(
+            seen(message) + timedelta(seconds=expire_after), self._handle_expiry
         )
+
+        board = self._meter.board
+        if self._meter.units_differ and self._data.has_addon:
+            board = None
+        self._board_active = board is not None and self._call_at(
+            seen(board) + timedelta(seconds=BOARD_TIMEOUT), self._handle_silence
+        )
+
+    def _call_at(self, when: datetime, action: Callable[[datetime], None]) -> bool:
+        """Call something later; return False if that time has passed."""
+        if when <= dt_util.utcnow():
+            return False
+        self._timers.append(async_track_point_in_utc_time(self.hass, action, when))
+        return True
 
     @callback
     def _handle_expiry(self, _now: datetime) -> None:
-        self._cancel_expiry = None
         self._expired = True
         self.async_write_ha_state()
 
     @callback
-    def _stop_expiry(self) -> None:
-        if self._cancel_expiry:
-            self._cancel_expiry()
-            self._cancel_expiry = None
+    def _handle_silence(self, _now: datetime) -> None:
+        self._board_active = False
+        self.async_write_ha_state()
+
+    @callback
+    def _stop_timers(self) -> None:
+        while self._timers:
+            self._timers.pop()()

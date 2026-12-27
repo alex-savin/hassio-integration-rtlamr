@@ -4,11 +4,15 @@
 [![GitHub Release](https://img.shields.io/github/release/alex-savin/hassio-integration-rtlamr.svg)](https://github.com/alex-savin/hassio-integration-rtlamr/releases)
 [![License](https://img.shields.io/github/license/alex-savin/hassio-integration-rtlamr.svg)](LICENSE)
 
-Home Assistant custom integration for receiving utility meter readings (gas, water, electric) from the RTLAMR WebSocket add-on via local push.
+Home Assistant custom integration for receiving utility meter readings (gas, water, electric) from the RTLAMR WebSocket add-on, from ESPHome boards, or from both, via local push.
 
 ## Prerequisites
 
-This integration requires the **[RTLAMR WebSocket Add-on](https://github.com/alex-savin/hassio-apps/tree/main/rtlamr-ws)** to be installed and running.
+This integration needs something that receives the meters:
+
+- the **[RTLAMR WebSocket Add-on](https://github.com/alex-savin/hassio-apps/tree/main/rtlamr-ws)**, installed and running, or
+- an [ESPHome board](#esphome-boards) that reads a meter by itself, or
+- both. They share one sensor for each meter.
 
 The add-on uses an RTL-SDR dongle to receive wireless meter transmissions, decodes them using rtlamr, and exposes the readings via a local WebSocket. This integration then connects to that WebSocket to create Home Assistant sensor entities.
 
@@ -55,6 +59,7 @@ config/
         ├── const.py
         ├── health.py
         ├── manifest.json
+        ├── meter.py
         ├── sensor.py
         ├── strings.json
         └── translations/
@@ -69,13 +74,14 @@ config/
 1. Restart Home Assistant
 2. Go to **Settings → Devices & Services → Add Integration**
 3. Search for **RTLAMR WebSocket**
-4. Enter the WebSocket URL (default: `ws://homeassistant.local:8080/ws`)
+4. Enter the WebSocket URL (default: `ws://homeassistant.local:8080/ws`). Leave it empty if you only use ESPHome boards.
 
 ## Features
 
 - Automatic sensor discovery for configured meters
 - Known meters and their last readings are back right after a restart
-- Sensors become unavailable while the add-on is down, or `expire_after` seconds after the last reading
+- Readings from ESPHome boards, alone or as a second receiver next to the add-on
+- Sensors become unavailable while no receiver is active, or `expire_after` seconds after the last reading
 - Full support for `device_class`, `state_class`, `unit_of_measurement`, `icon`, `expire_after` and `force_update` (the last two need a version of the add-on after 1.1.1)
 - Multi-language support (English, Spanish, French, German)
 - Local push updates (no cloud dependency)
@@ -91,6 +97,39 @@ Sensors are automatically created for each meter detected:
 `<name>` is the name of the meter in the add-on's options. Each sensor includes attributes such as meter type, last update timestamp, and unit of measurement.
 
 A meter that you removed from the add-on's options can be deleted on its device page.
+
+## ESPHome boards
+
+An ESPHome device can send the readings of a meter as `esphome.meter_reading` events. It needs no entry in this integration: add the device to Home Assistant's ESPHome integration, and the sensor appears with the first event.
+
+```yaml
+- homeassistant.event:
+    event: esphome.meter_reading
+    data:
+      receiver: water-meter
+      meter_id: "12345678"
+      reading: !lambda return "99029.5";
+      unit_of_measurement: gal
+      device_class: water
+      meter_name: water
+      protocol: r900
+```
+
+| Field | |
+|-------|---|
+| `meter_id`, `reading` | Required. The reading is text with a decimal point, in the unit below |
+| `unit_of_measurement`, `device_class`, `meter_name`, `protocol` | Describe the meter. The state class is always `total_increasing` |
+| `receiver` | Name of the board, shown as an attribute of the sensor |
+| `Leak`, `LeakNow`, `BackFlow` (`r900`), `TamperPhy`, `TamperEnc` (`scm`) | Optional flags, shown as attributes |
+
+If the add-on reads the same meter:
+
+- The sensor stays the same and shows the newest reading. The `receiver` attribute is there when it came from a board.
+- Name, icon and the other options come from the add-on.
+- The board must use the unit from the add-on's options. Otherwise its readings are ignored, with a warning in the log.
+- The sensor stays available while one of the two is active. A board counts as active for two hours after its last reading, because some meters are only heard every 25 minutes.
+
+Home Assistant stores events, so a board should send an unchanged reading only every few minutes.
 
 ## Automation Examples
 
@@ -128,7 +167,7 @@ action:
 
 - **Sensors not appearing**: Ensure the RTLAMR WebSocket add-on is running and the WebSocket URL is correct.
 - **Connection errors**: Check that the add-on is reachable from Home Assistant (try `ws://localhost:8080/ws` if running on the same host).
-- **Sensors unavailable**: The add-on is not reachable, or the meter was not heard for `expire_after` seconds.
+- **Sensors unavailable**: The add-on is not reachable and no ESPHome board has sent a reading for two hours, or the meter was not heard for `expire_after` seconds.
 - **No readings**: Verify your RTL-SDR dongle is connected and the add-on logs show meter detections.
 
 ## Development
